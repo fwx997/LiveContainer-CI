@@ -8,11 +8,11 @@ workflows:
         description: HTTPS URL of the canonical recovery ZIP
       release_build:
         description: Three-app delivery build number
-        default: '20261202.101'
+        default: '20261203.101'
     environment:
       xcode: '27.2'
       vars:
-        SIDESTORE_REF: 1d860b6bdec9c6de81fdf99693895ecefcf5f443
+        SIDESTORE_REF: dd63d2a0dd351965a601cca4e1dcbfa92f089304
         LIVECONTAINER_REF: 41e167cf3846af5602b8686ad319708dfe5860c3
         SIDEINSTALLER_REF: 8cb4c314dc8adb80d6ba00ce34e492903cc10ff9
         COMBINED_UPDATE_URL: ${{ inputs.update_url }}
