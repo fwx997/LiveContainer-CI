@@ -1,0 +1,250 @@
+workflows:
+  three-app-native:
+    name: LiveContainer three-app native .101
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    inputs:
+      update_url:
+        description: HTTPS URL of the canonical recovery ZIP
+      release_build:
+        description: Three-app delivery build number
+        default: '20261202.101'
+    environment:
+      xcode: '27.2'
+      vars:
+        SIDESTORE_REF: 1d860b6bdec9c6de81fdf99693895ecefcf5f443
+        LIVECONTAINER_REF: 41e167cf3846af5602b8686ad319708dfe5860c3
+        SIDEINSTALLER_REF: 8cb4c314dc8adb80d6ba00ce34e492903cc10ff9
+        COMBINED_UPDATE_URL: ${{ inputs.update_url }}
+        RELEASE_BUILD: ${{ inputs.release_build }}
+    scripts:
+    - name: Verify the Mac image and check out the pinned public sources
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        xcodebuild -version | grep -Fx 'Xcode 27.2'
+        python3 - <<'PY'
+        import os
+        import re
+        from urllib.parse import urlsplit
+        assert re.fullmatch(r"\d{8}\.101", os.environ["RELEASE_BUILD"])
+        url = urlsplit(os.environ["COMBINED_UPDATE_URL"])
+        assert url.scheme == "https" and url.hostname and url.username is None and url.password is None
+        assert url.path.endswith("/LiveContainer-triple-local.zip")
+        PY
+        for tool in ldid xcbeautify xcodegen; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+        done
+        if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            source "$HOME/.cargo/env"
+        fi
+        rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-unknown-linux-musl
+        rustup component add clippy
+        fetch_exact() {
+            local name="$1" head="$2" folder="$3"
+            mkdir -p "$folder"
+            git init -q "$folder"
+            git -C "$folder" remote add origin "https://github.com/fwx997/$name.git"
+            git -C "$folder" fetch --no-tags --depth 1 origin "$head"
+            git -C "$folder" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$folder" rev-parse HEAD)" = "$head"
+            git -C "$folder" submodule update --init --recursive
+        }
+        fetch_exact SideStore "$SIDESTORE_REF" "$GITHUB_WORKSPACE"
+        fetch_exact LiveContainer "$LIVECONTAINER_REF" "$GITHUB_WORKSPACE/LiveContainer-build"
+        fetch_exact SideInstaller "$SIDEINSTALLER_REF" "$GITHUB_WORKSPACE/SideInstaller-build"
+    - name: Test LiveContainer callbacks and background refresh before building
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE/LiveContainer-build"
+        python3 .github/tests/test_background_refresh.py --require-swift -v
+        python3 -m unittest discover -s .github/tests -p test_companion_switch.py -v
+        python3 -m unittest discover -s .github/tests -p test_recovery_backup.py -v
+        python3 -m unittest discover -s .github/tests -p test_download_transfer.py -v
+        SIDESTORE_SOURCE="$GITHUB_WORKSPACE" SIDEINSTALLER_SOURCE="$GITHUB_WORKSPACE/SideInstaller-build" python3 -m unittest discover -s .github/tests -p test_combined_maintenance.py -v
+        python3 -m unittest discover -s .github/tests -p test_sideinstaller_shortcuts.py -v
+        python3 -m unittest discover -s .github/tests -p test_sideinstaller_intents.py -v
+    - name: Test SideStore signing, recovery, and background refresh
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE"
+        swiftc --version
+        python3 -m unittest discover -s scripts/tests -v
+    - name: Test SideInstaller and siboot
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE/SideInstaller-build"
+        python3 scripts/check_translations.py
+        LOCKED=1 bash scripts/test-rust.sh
+        cargo clippy --manifest-path rust-core/Cargo.toml --locked --all-targets -- -D warnings
+        cargo test --manifest-path bootstrap/Cargo.toml --locked
+        cargo clippy --manifest-path bootstrap/Cargo.toml --locked --all-targets -- -D warnings
+    - name: Test SideInstaller in the iOS simulator
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE/SideInstaller-build"
+        simulator_checkout="$(mktemp -d "$RUNNER_TEMP/sideinstaller-simulator.XXXXXX")"
+        git worktree add --detach "$simulator_checkout" HEAD
+        trap 'git worktree remove --force "$simulator_checkout"' EXIT
+        bash "$simulator_checkout/scripts/check-ios.sh"
+    - name: Build complete SideInstaller and Minis bootstrap
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE/SideInstaller-build"
+        export VERSION=2.4.0
+        set -o pipefail
+        export BUILD_NUMBER="$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+        bash scripts/build-ipa.sh 2>&1 | tee sideinstaller-build.log
+    - name: Set SideStore version
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE"
+        VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
+        COMMIT=$(python3 scripts/ci/workflow.py commit-id)
+        NORMALIZED=$(python3 scripts/ci/workflow.py compute-normalized "$VERSION" "$GITHUB_RUN_NUMBER" "$COMMIT")
+        python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED"
+        echo "SIDESTORE_VERSION=$NORMALIZED" >> "$GITHUB_ENV"
+    - name: Build SideStore
+      script: |-
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE"
+        python3 scripts/ci/workflow.py build
+    - name: Archive LiveContainer
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE/LiveContainer-build"
+        export REQUESTED_BUILD_NUMBER="$RELEASE_BUILD"
+        set -o pipefail
+        if [ -f .github/prepare_dependencies.sh ]; then
+          sh .github/prepare_dependencies.sh
+        fi
+        BUILD_NUMBER="$REQUESTED_BUILD_NUMBER"
+        if [ -z "$BUILD_NUMBER" ]; then
+          BUILD_NUMBER=$(python3 "$GITHUB_WORKSPACE/scripts/next_combined_build.py")
+        fi
+        echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+        python3 .github/configure_combined_build.py --build-number "$BUILD_NUMBER" --package-revision "codemagic-${CM_BUILD_ID}"
+        xcodebuild archive -archivePath archive -scheme LiveContainer -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release 2>&1 | tee build.log | xcbeautify --renderer github-actions
+    - name: Package all three applications
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        cd "$GITHUB_WORKSPACE/LiveContainer-build"
+        export scheme=LiveContainer archive_path=archive LC_PACKAGE_ONLY=0 LC_COMBINED_UPDATE_URL="$COMBINED_UPDATE_URL"
+        export SIDESTORE_IPA_PATH="$GITHUB_WORKSPACE/SideStore.ipa"
+        export SIDEINSTALLER_IPA_PATH="$GITHUB_WORKSPACE/SideInstaller-build/build/SideInstaller.ipa"
+        export SIDEINSTALLER_LICENSE_PATH="$GITHUB_WORKSPACE/SideInstaller-build/LICENSE.md"
+        sh .github/build_github.sh
+    - name: Collect the IPA files and build provenance
+      script: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
+        export GITHUB_WORKSPACE="$CM_BUILD_DIR/native-sources/SideStore"
+        export RUNNER_TEMP="$CM_BUILD_DIR/native-ci"
+        export GITHUB_RUN_NUMBER="${RELEASE_BUILD##*.}"
+        export GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_ENV="$RUNNER_TEMP/env"
+        mkdir -p "$RUNNER_TEMP"
+        bundle="$RUNNER_TEMP/delivery"
+        mkdir -p "$bundle"
+        cp "$GITHUB_WORKSPACE/LiveContainer-build/LiveContainer+SideStore+SideInstaller.ipa" "$bundle/"
+        cp "$GITHUB_WORKSPACE/SideStore.ipa" "$bundle/"
+        cp "$GITHUB_WORKSPACE/SideInstaller-build/build/SideInstaller.ipa" "$bundle/SideInstaller-transport.ipa"
+        cp "$GITHUB_WORKSPACE/SideInstaller-build/build/strip-release.json" "$bundle/"
+        cd "$bundle"
+        python3 - <<'PY'
+        from pathlib import Path
+        import hashlib
+        import json
+        import os
+        import subprocess
+        paths = sorted(Path(".").iterdir())
+        receipt = {
+            "provider": "codemagic",
+            "build_id": os.environ["CM_BUILD_ID"],
+            "configuration_commit": os.environ["CM_COMMIT"],
+            "build": os.environ["RELEASE_BUILD"],
+            "package_revision": "codemagic-" + os.environ["CM_BUILD_ID"],
+            "sources": {name: os.environ[var] for name, var in (
+                ("LiveContainer", "LIVECONTAINER_REF"),
+                ("SideStore", "SIDESTORE_REF"),
+                ("SideInstaller", "SIDEINSTALLER_REF"),
+            )},
+            "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True).strip(),
+            "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
+            "sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
+        }
+        Path("receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        PY
+        zip -0 -q "$CM_BUILD_DIR/Three-app-native.zip" ./*
+    artifacts:
+    - Three-app-native.zip
