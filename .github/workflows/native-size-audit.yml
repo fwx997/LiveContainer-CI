@@ -1,0 +1,64 @@
+name: Native code size audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      sideinstaller_ref:
+        description: Exact reviewed SideInstaller commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-size-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: xcode-27
+    timeout-minutes: 100
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: audit-config
+      - uses: actions/checkout@v4
+        with:
+          repository: fwx997/SideInstaller
+          ref: ${{ inputs.sideinstaller_ref }}
+          path: SideInstaller-build
+      - uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: "27.2"
+      - name: Install build tools
+        run: brew install xcodegen
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: aarch64-apple-ios
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            SideInstaller-build/rust-core/target
+          key: native-code-audit-${{ runner.os }}-${{ runner.arch }}-${{ inputs.sideinstaller_ref }}
+          restore-keys: |
+            combined-apps-${{ runner.os }}-${{ runner.arch }}-
+      - name: Compare final native IPA with 16 and 1 codegen units
+        run: python3 audit-config/audits/compare_sideinstaller_codegen.py --source SideInstaller-build --output audit-output
+      - name: Preserve measurements and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-code-size-measurements
+          path: |
+            audit-output/*.json
+            audit-output/*.txt
+            audit-output/*.log
+          retention-days: 7
+          if-no-files-found: warn
