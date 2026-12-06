@@ -7,6 +7,11 @@ on:
         description: Exact reviewed SideInstaller commit
         required: true
         type: string
+      variants:
+        description: Explicit comma-separated compiler and feature variants
+        required: false
+        default: cgu16,cgu1,cgu1+ffi,cgu1+ffi+tokio
+        type: string
 
 permissions:
   contents: read
@@ -52,7 +57,9 @@ jobs:
           restore-keys: |
             combined-apps-${{ runner.os }}-${{ runner.arch }}-
       - name: Compare native codegen and exact dependency features
-        run: python3 audit-config/audits/compare_sideinstaller_codegen.py --source SideInstaller-build --output audit-output
+        env:
+          AUDIT_VARIANTS: ${{ inputs.variants || 'cgu16,cgu1,cgu1+ffi,cgu1+ffi+tokio' }}
+        run: python3 audit-config/audits/compare_sideinstaller_codegen.py --source SideInstaller-build --output audit-output --variants "$AUDIT_VARIANTS"
       - name: Preserve measurements and build logs
         if: always()
         uses: actions/upload-artifact@v4

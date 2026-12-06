@@ -111,6 +111,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--variants', default='cgu16,cgu1,cgu1+ffi,cgu1+ffi+tokio')
     args = parser.parse_args()
     source, output = args.source.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -121,7 +122,11 @@ def main():
               'rustc': command(['rustc', '--version', '--verbose'], source),
               'xcode': command(['xcodebuild', '-version'], source),
               'profile': {'optimization': 3, 'lto': 'thin', 'panic': 'unwind'}, 'variants': []}
-    for variant, units in (('cgu16', 16), ('cgu1', 1), ('cgu1+ffi', 1), ('cgu1+ffi+tokio', 1)):
+    variants = args.variants.split(',')
+    assert len(variants) >= 2 and len(variants) == len(set(variants))
+    assert set(variants) <= {'cgu16', 'cgu1', 'cgu1+ffi', 'cgu1+ffi+tokio', 'cgu1+ffi+tokio+swift'}
+    for variant in variants:
+        units = 16 if variant == 'cgu16' else 1
         experiment = {}
         try:
             with feature_experiment(source, variant, report=experiment):

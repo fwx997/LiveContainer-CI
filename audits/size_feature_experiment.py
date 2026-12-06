@@ -14,7 +14,7 @@ FFI_FEATURES = [
     'tunnel_tcp_stack', 'usbmuxd', 'xpc',
 ]
 TOKIO_FEATURES = ['rt-multi-thread', 'net', 'macros', 'fs', 'sync', 'time', 'io-util']
-TRIAL_FILES = ['rust-core/Cargo.toml', 'rust-core/vendor/idevice-ffi/Cargo.toml']
+TRIAL_FILES = ['rust-core/Cargo.toml', 'rust-core/vendor/idevice-ffi/Cargo.toml', 'project.yml']
 GENERATED_FILES = [
     'rust-core/Cargo.lock', 'rust-core/vendor/idevice-ffi/Cargo.lock',
     'rust-core/vendor/idevice-ffi/idevice.h', 'rust-core/vendor/cpp/include/idevice.h',
@@ -28,6 +28,9 @@ def replace_once(path, before, after):
 
 
 def edit_features(source, variant):
+    if '+swift' in variant:
+        replace_once(source / 'project.yml', 'settings:\n  base:\n',
+                     'settings:\n  configs:\n    Release:\n      SWIFT_OPTIMIZATION_LEVEL: "-Osize"\n  base:\n')
     if '+ffi' not in variant:
         return
     replace_once(source / TRIAL_FILES[0], '  "full",\n  "aws-lc",',
