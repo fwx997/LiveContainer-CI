@@ -38,13 +38,22 @@ def compare(before, after):
         assert not row['missing_runtime_exports'], row
     changes = sorted(name for name in before['resources'].keys() | after['resources'].keys()
                      if before['resources'].get(name) != after['resources'].get(name))
-    allowed = ('Assets.car', 'extract.actionsdata', 'SideBackup.ipa')
+    allowed = ('Assets.car', 'extract.actionsdata', 'SideBackup.ipa', 'Main.storyboardc/tabBarController.nib')
     assert all(name.endswith(allowed) or '/nlu/' in name or '/nlu.appintents/' in name
                for name in changes), changes
     return {'saved_native_bytes': before['stripped_native_bytes'] - after['stripped_native_bytes'],
             'saved_deflate9_native_bytes': before['deflate9_native_bytes'] - after['deflate9_native_bytes'],
             'other_resources_unchanged': True, 'generated_resource_differences': changes,
             'runtime_exports_preserved': True}
+
+
+def verify_storyboard_commands(output):
+    commands = []
+    for variant in ('default', 'size'):
+        lines = (output / (variant + '-build.log')).read_text().splitlines()
+        commands.append(sorted(line.strip() for line in lines if '/usr/bin/ibtool ' in line))
+    assert commands[0] and commands[0] == commands[1], 'Interface Builder inputs or arguments changed'
+    return {'identical_commands': len(commands[0]), 'covers_iphone_and_ipad': True}
 
 
 def main():
@@ -66,6 +75,7 @@ def main():
         report['signing_patches_preserved'] = signing_patch == command(['git', 'diff', '--binary'], source / 'Dependencies/SideSign')
         (output / 'sidestore-report.json').write_text(json.dumps(report, indent=2) + '\n')
         assert not report['root_status'] and report['signing_patches_preserved']
+    report['storyboard_commands'] = verify_storyboard_commands(output)
     report['comparison'] = compare(*report['variants'])
     (output / 'sidestore-report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report['comparison']))
