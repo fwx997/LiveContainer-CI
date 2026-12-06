@@ -24,6 +24,10 @@ def measure(app, source, output):
         if data[:4] not in MACHO_MAGICS:
             if '_CodeSignature/' not in name:
                 resources[name] = hashlib.sha256(data).hexdigest()
+            if name.endswith('extract.actionsdata'):
+                metadata = json.loads(data)
+                (output / (app.parents[2].stem + '-' + name.replace('/', '_') + '.json')).write_text(
+                    json.dumps(metadata, sort_keys=True, indent=2) + '\n')
             continue
         copied = output / ('image-' + str(len(images)))
         shutil.copy2(path, copied)
@@ -73,10 +77,18 @@ def compare(before, after):
         required = {name for name in original['defined_symbols'] if not name.startswith(('_$s', '_$S', '___swift'))}
         row['missing_runtime_exports'] = sorted(required - set(row['defined_symbols']))
         assert not row['missing_runtime_exports'], row
-    assert before['resources'] == after['resources'], 'Non-code archive resources changed'
+    changes = sorted(name for name in before['resources'].keys() | after['resources'].keys()
+                     if before['resources'].get(name) != after['resources'].get(name))
+    # actool and the App Intents extractor contain per-build identifiers. The
+    # source tree is restored and checked separately; record their raw changes
+    # rather than treating generated catalog bytes as product source changes.
+    allowed = ('Assets.car', 'extract.actionsdata')
+    assert all(name.endswith(allowed) or '/nlu/' in name or '/nlu.appintents/' in name
+               for name in changes), changes
     return {'saved_native_bytes': before['stripped_native_bytes'] - after['stripped_native_bytes'],
             'saved_deflate9_native_bytes': before['deflate9_native_bytes'] - after['deflate9_native_bytes'],
-            'resources_unchanged': True, 'runtime_exports_preserved': True}
+            'other_resources_unchanged': True, 'generated_resource_differences': changes,
+            'runtime_exports_preserved': True}
 
 
 def main():
