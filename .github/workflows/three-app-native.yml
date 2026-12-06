@@ -255,7 +255,7 @@ jobs:
           fi
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           python3 .github/configure_combined_build.py --build-number "$BUILD_NUMBER" --package-revision "github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          xcodebuild archive -archivePath archive -scheme LiveContainer -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release 2>&1 | tee build.log | xcbeautify --renderer github-actions
+          xcodebuild archive -archivePath archive -scheme LiveContainer -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release SWIFT_OPTIMIZATION_LEVEL=-Osize 2>&1 | tee build.log | xcbeautify --renderer github-actions
       - name: Package all three applications
         working-directory: LiveContainer-build
         env:
