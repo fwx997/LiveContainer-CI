@@ -1,0 +1,50 @@
+name: LiveContainer code size audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      livecontainer_ref:
+        description: Exact reviewed LiveContainer commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: livecontainer-size-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: xcode-27
+    timeout-minutes: 50
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: audit-config
+      - uses: actions/checkout@v4
+        with:
+          repository: fwx997/LiveContainer
+          ref: ${{ inputs.livecontainer_ref }}
+          submodules: recursive
+          path: LiveContainer-build
+      - uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: "27.2"
+      - name: Compare production archives with default and size optimization
+        run: python3 audit-config/audits/compare_livecontainer_size.py --source LiveContainer-build --output audit-output
+      - name: Preserve measurements and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: livecontainer-code-size-measurements
+          path: |
+            audit-output/*.json
+            audit-output/*.log
+          retention-days: 7
+          if-no-files-found: warn
