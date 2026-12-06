@@ -190,6 +190,8 @@ jobs:
           simulator_checkout="$(mktemp -d "$RUNNER_TEMP/sideinstaller-simulator.XXXXXX")"
           git worktree add --detach "$simulator_checkout" HEAD
           trap 'git worktree remove --force "$simulator_checkout"' EXIT
+          printf '%s\n' 'SWIFT_OPTIMIZATION_LEVEL = -Osize' > "$RUNNER_TEMP/sideinstaller-size-tests.xcconfig"
+          export XCODE_XCCONFIG_FILE="$RUNNER_TEMP/sideinstaller-size-tests.xcconfig"
           bash "$simulator_checkout/scripts/check-ios.sh"
       - name: Build complete SideInstaller and Minis bootstrap
         if: ${{ inputs.reuse_build_run == '' }}
