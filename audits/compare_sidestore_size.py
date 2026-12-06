@@ -19,9 +19,9 @@ def build(source, output, variant, flag):
         arguments.append('SWIFT_OPTIMIZATION_LEVEL=' + flag)
     started = time.monotonic()
     command(arguments, source, log=output / (variant + '-build.log'))
-    apps = list((archive / 'Products/Applications').glob('*.app'))
-    assert len(apps) == 1, apps
-    result = measure(apps[0], source, output)
+    apps = {path.name: path for path in (archive / 'Products/Applications').glob('*.app')}
+    assert set(apps) == {'SideStore.app', 'SideBackup.app'}, apps
+    result = measure(apps['SideStore.app'], source, output)
     result.update(variant=variant, flag=flag, build_seconds=time.monotonic() - started)
     return result
 
