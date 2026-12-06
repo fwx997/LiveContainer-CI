@@ -1,0 +1,52 @@
+name: SideStore dependency code size audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      sidestore_ref:
+        description: Exact reviewed SideStore commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sidestore-size-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: audit-config
+      - uses: actions/checkout@v4
+        with:
+          repository: fwx997/SideStore
+          ref: ${{ inputs.sidestore_ref }}
+          submodules: recursive
+          path: SideStore-build
+      - uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: "27.2"
+      - name: Install build tools
+        run: brew install ldid
+      - name: Compare Swift dependencies using default and size optimization
+        run: python3 audit-config/audits/compare_sidestore_size.py --source SideStore-build --output audit-output
+      - name: Preserve measurements and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidestore-code-size-measurements
+          path: |
+            audit-output/*.json
+            audit-output/*.log
+          retention-days: 7
+          if-no-files-found: warn
