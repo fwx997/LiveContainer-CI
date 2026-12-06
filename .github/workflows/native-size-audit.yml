@@ -23,6 +23,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
       CARGO_INCREMENTAL: "0"
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,7 +51,7 @@ jobs:
           key: native-code-audit-${{ runner.os }}-${{ runner.arch }}-${{ inputs.sideinstaller_ref }}
           restore-keys: |
             combined-apps-${{ runner.os }}-${{ runner.arch }}-
-      - name: Compare final native IPA with 16 and 1 codegen units
+      - name: Compare native codegen and exact dependency features
         run: python3 audit-config/audits/compare_sideinstaller_codegen.py --source SideInstaller-build --output audit-output
       - name: Preserve measurements and build logs
         if: always()

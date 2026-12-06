@@ -13,6 +13,8 @@ import time
 import zipfile
 import zlib
 
+from size_feature_experiment import expected_ffi, feature_experiment, verify_ffi_surface
+
 
 def command(arguments, root, *, environment=None, log=None):
     if log is None:
@@ -46,6 +48,7 @@ def measure(ipa, output, source):
             ffi = sorted(name for name in symbols if name.startswith(('_si_', '_sideinstaller_')))
             images.append({'member': item.filename, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
                            'deflate9_bytes': deflate(data), 'ffi_symbols': ffi,
+                           'defined_symbols': sorted(symbols),
                            'architectures': command(['lipo', '-archs', str(path)], source)})
             path.unlink()
     data = buffer.getvalue()
@@ -54,25 +57,54 @@ def measure(ipa, output, source):
             'bundle_id': metadata['CFBundleIdentifier'], 'version': metadata['CFBundleShortVersionString']}
 
 
-def build(source, output, units):
+def build(source, output, variant, units):
     project = source / 'SideInstaller.xcodeproj'
     assert not project.exists(), 'Expected an isolated source checkout without a generated Xcode project'
-    log = output / f'cgu{units}-build.log'
-    ipa = output / f'SideInstaller-cgu{units}.ipa'
+    log = output / f'{variant}-build.log'
+    ipa = output / f'SideInstaller-{variant}.ipa'
     environment = dict(os.environ, CARGO_PROFILE_RELEASE_CODEGEN_UNITS=str(units),
                        INCLUDE_BOOTSTRAP='0', REBUILD_RUST='1', VERSION='2.4.1',
-                       BUILD_NUMBER='20261206.117', OUTPUT=str(ipa))
+                       BUILD_NUMBER='20261206.117', OUTPUT=str(ipa), PYTHONDONTWRITEBYTECODE='1')
     started = time.monotonic()
     try:
         command(['bash', 'scripts/build-ipa.sh'], source, environment=environment, log=log)
         result = measure(ipa, output, source)
-        result.update(codegen_units=units, build_seconds=time.monotonic() - started)
+        result.update(variant=variant, codegen_units=units, build_seconds=time.monotonic() - started)
         return result
     finally:
         if project.exists():
             assert project.parent == source and project.name == 'SideInstaller.xcodeproj'
             assert not project.is_symlink()
             shutil.rmtree(project)
+
+
+def cargo_evidence(source, output, variant):
+    for name, arguments in {
+        'cargo-features.txt': ['cargo', 'tree', '--manifest-path', 'rust-core/Cargo.toml', '--locked',
+                               '--target', 'aarch64-apple-ios', '-e', 'features'],
+        'cargo-metadata.json': ['cargo', 'metadata', '--manifest-path', 'rust-core/Cargo.toml', '--locked',
+                                '--filter-platform', 'aarch64-apple-ios', '--format-version', '1'],
+    }.items():
+        (output / f'{variant}-{name}').write_text(command(arguments, source) + '\n')
+
+
+def compare(source, before, after):
+    before_images = {row['member']: row for row in before['native_images']}
+    after_images = {row['member']: row for row in after['native_images']}
+    assert before_images.keys() == after_images.keys()
+    for name, image in before_images.items():
+        candidate = after_images[name]
+        assert image['ffi_symbols'] == candidate['ffi_symbols'], name
+        assert image['architectures'] == candidate['architectures'] == 'arm64'
+        if image['ffi_symbols']:
+            expectation = expected_ffi(source, image['defined_symbols'])
+            candidate['ffi_surface_check'] = verify_ffi_surface(expectation, candidate['defined_symbols'])
+    assert any(image['ffi_symbols'] for image in before_images.values()), 'Missing public FFI symbol check'
+    assert before['bundle_id'] == after['bundle_id'] and before['version'] == after['version']
+    return {'variant': after['variant'],
+            'saved_native_bytes': sum(row['bytes'] for row in before_images.values()) - sum(row['bytes'] for row in after_images.values()),
+            'saved_deflate9_ipa_bytes': before['deflate9_ipa_bytes'] - after['deflate9_ipa_bytes'],
+            'saved_nested_deflate9_bytes': before['nested_deflate9_ipa_bytes'] - after['nested_deflate9_ipa_bytes']}
 
 
 def main():
@@ -89,32 +121,23 @@ def main():
               'rustc': command(['rustc', '--version', '--verbose'], source),
               'xcode': command(['xcodebuild', '-version'], source),
               'profile': {'optimization': 3, 'lto': 'thin', 'panic': 'unwind'}, 'variants': []}
-    for name, arguments in {
-        'cargo-features.txt': ['cargo', 'tree', '--manifest-path', 'rust-core/Cargo.toml', '--locked',
-                               '--target', 'aarch64-apple-ios', '-e', 'features'],
-        'cargo-metadata.json': ['cargo', 'metadata', '--manifest-path', 'rust-core/Cargo.toml', '--locked',
-                                '--filter-platform', 'aarch64-apple-ios', '--format-version', '1'],
-    }.items():
-        (output / name).write_text(command(arguments, source) + '\n')
-    for units in (16, 1):
-        report['variants'].append(build(source, output, units))
+    for variant, units in (('cgu16', 16), ('cgu1', 1), ('cgu1+ffi', 1), ('cgu1+ffi+tokio', 1)):
+        experiment = {}
+        try:
+            with feature_experiment(source, variant, report=experiment):
+                result = build(source, output, variant, units)
+                cargo_evidence(source, output, variant)
+        finally:
+            (output / f'{variant}-source-changes.json').write_text(json.dumps(experiment, indent=2) + '\n')
+        report['variants'].append(result)
+        report['comparisons'] = [compare(source, report['variants'][0], row) for row in report['variants'][1:]]
+        report['source_status'] = command(['git', 'status', '--porcelain'], source)
+        report['source_tree_unchanged'] = not bool(report['source_status'])
         (output / 'codegen-report.json').write_text(json.dumps(report, indent=2) + '\n')
-    before, after = report['variants']
-    before_images = {row['member']: row for row in before['native_images']}
-    after_images = {row['member']: row for row in after['native_images']}
-    assert before_images.keys() == after_images.keys()
-    for name, image in before_images.items():
-        assert image['ffi_symbols'] == after_images[name]['ffi_symbols'], name
-        assert image['architectures'] == after_images[name]['architectures'] == 'arm64'
-    assert any(image['ffi_symbols'] for image in before_images.values()), 'Missing public FFI symbol check'
-    assert before['bundle_id'] == after['bundle_id'] and before['version'] == after['version']
-    report.update(saved_deflate9_ipa_bytes=before['deflate9_ipa_bytes'] - after['deflate9_ipa_bytes'],
-                  saved_nested_deflate9_bytes=before['nested_deflate9_ipa_bytes'] - after['nested_deflate9_ipa_bytes'],
-                  native_ffi_and_architectures_preserved=True,
-                  source_tree_unchanged=not bool(command(['git', 'status', '--porcelain'], source)))
-    assert report['source_tree_unchanged']
+        assert report['source_tree_unchanged'], report['source_status']
+    report['native_ffi_and_architectures_preserved'] = True
     (output / 'codegen-report.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(json.dumps({key: report[key] for key in ('saved_deflate9_ipa_bytes', 'saved_nested_deflate9_bytes')}))
+    print(json.dumps(report['comparisons']))
 
 
 if __name__ == '__main__':
