@@ -197,7 +197,7 @@ jobs:
         if: ${{ inputs.reuse_build_run == '' }}
         working-directory: SideInstaller-build
         env:
-          VERSION: 2.4.1
+          VERSION: 2.4.2
         run: |
           set -o pipefail
           export BUILD_NUMBER="$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
