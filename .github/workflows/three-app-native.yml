@@ -137,6 +137,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
         if: ${{ inputs.reuse_build_run == '' }}
         with:
+          components: clippy
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
       - uses: actions/cache@v4
         if: ${{ inputs.reuse_build_run == '' }}
