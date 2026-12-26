@@ -133,7 +133,8 @@ jobs:
           fi
       - name: Install build tools
         run: brew install ldid xcbeautify xcodegen
-      - uses: dtolnay/rust-toolchain@stable
+      # Rust 1.101 adds a linker flag that the pinned Zig 0.13 does not accept.
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: ${{ inputs.reuse_build_run == '' }}
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
