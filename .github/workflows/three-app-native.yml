@@ -55,13 +55,14 @@ on:
         default: false
         type: boolean
       runner:
-        description: Xcode 27 for application builds; Intel is supported only when reusing both prebuilt applications
+        description: Xcode 27 for application builds; macOS 26 runners require both verified applications
         required: true
         default: xcode-27
         type: choice
         options:
           - xcode-27
           - macos-26-intel
+          - macos-26
 
 permissions:
   contents: read
@@ -95,6 +96,9 @@ jobs:
     if: ${{ !inputs.checks_only && !inputs.picker_preview_only }}
     runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 120
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -115,7 +119,7 @@ jobs:
           path: SideInstaller-build
       - uses: maxim-lobanov/setup-xcode@v1.6.0
         with:
-          xcode-version: ${{ inputs.runner == 'macos-26-intel' && '26.6' || '27.2' }}
+          xcode-version: ${{ startsWith(inputs.runner, 'macos-26') && '26.6' || '27.2' }}
       - name: Validate the selected build environment
         env:
           SELECTED_RUNNER: ${{ inputs.runner }}
@@ -127,12 +131,19 @@ jobs:
             echo 'Rebuilding SideStore requires a verified reuse run and its full regression tests.' >&2
             exit 1
           fi
-          if [ "$SELECTED_RUNNER" = "macos-26-intel" ] && { [ -z "$REUSED_BUILD" ] || [ "$REBUILD_SIDESTORE" = "true" ]; }; then
-            echo 'SideStore and SideInstaller builds use Xcode 27; Intel is for host-only repackaging.' >&2
+          if [ "$SELECTED_RUNNER" != "xcode-27" ] && { [ -z "$REUSED_BUILD" ] || [ "$REBUILD_SIDESTORE" = "true" ]; }; then
+            echo 'SideStore and SideInstaller builds use Xcode 27; macOS 26 runners are for host-only repackaging.' >&2
             exit 1
           fi
       - name: Install build tools
-        run: brew install ldid xcbeautify xcodegen
+        env:
+          HOST_ONLY: ${{ inputs.reuse_build_run != '' && !inputs.rebuild_sidestore }}
+        run: |
+          if [ "$HOST_ONLY" = "true" ]; then
+            brew install ldid xcbeautify
+          else
+            brew install ldid xcbeautify xcodegen
+          fi
       # Rust 1.101 adds a linker flag that the pinned Zig 0.13 does not accept.
       - uses: dtolnay/rust-toolchain@1.100.1
         if: ${{ inputs.reuse_build_run == '' }}
@@ -346,7 +357,7 @@ jobs:
           path: LiveContainer-build
       - uses: maxim-lobanov/setup-xcode@v1.6.0
         with:
-          xcode-version: ${{ inputs.runner == 'macos-26-intel' && '26.6' || '27.2' }}
+          xcode-version: ${{ startsWith(inputs.runner, 'macos-26') && '26.6' || '27.2' }}
       - name: Reuse verified app icons for the preview
         env:
           GH_TOKEN: ${{ github.token }}
