@@ -28,6 +28,7 @@ IPA_NAME = "LiveContainer+SideStore+SideInstaller.ipa"
 BOOTSTRAP_PREFIX = "CertificateReuseBuild/"
 RECOVERY_SCRIPTS = WORKSPACE / "LC-upstream-20261121/.github/recovery"
 BUILD_NOTES = {
+    "20270101.126": "改进 Open Minis 和 a-Shell 的 Apple 登录。SideInstaller 续签前核对已安装版本与 IPA，避免签回旧版或同名的其他安装包。修复连续后台续签时的连接清理。",
     "20261230.125": "三合一菜单点选后即可开始切换。LiveContainer 更新至 3.8.18，支持应用网格、标签栏和插件管理。SideStore 分别记住登录与续签成功的线路。更新 SideInstaller 开发者门户和来源列表，改进 Open Minis 登录。",
     "20261212.121": "修复 Open Minis 重装时误把连接被拒绝当作 VPN 已连接、没有打开 LocalDevVPN 的问题。返回后重新验证本机连接，优先复用可用的配对服务。",
     "20261212.120": "SideInstaller 更新至 2.5.0，a-Shell 的 siboot 更新至 2.3.0。新增 WireGuard 回环支持，修复蜂窝切回 Wi-Fi 后重试仍可能调用网络助手的问题。需要飞行模式的蜂窝恢复不支持 WireGuard。",
@@ -341,11 +342,13 @@ def validate_combined(ipa, sidestore, sideinstaller):
 
 
 def prepare(ipa_path, transport, sidestore_path, commit, output, ci_run, *, replaces_package_sha256=None,
-            bootstrap_run=None, compress_archive=None, ashell=None, external_bootstrap=None):
+            bootstrap_run=None, compress_archive=None, ashell=None, external_bootstrap=None, actions_repository=None):
     github_run = type(ci_run) is int and ci_run > 0
     codemagic_run = isinstance(ci_run, str) and re.fullmatch(r"[0-9a-f]{24}", ci_run)
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not (github_run or codemagic_run):
         raise ValueError("An exact source commit and successful CI run ID are required")
+    if actions_repository is not None and (not github_run or actions_repository != "fwx997/LiveContainer-CI"):
+        raise ValueError("The Actions repository override requires a LiveContainer-CI GitHub run")
     if replaces_package_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", replaces_package_sha256):
         raise ValueError("A same-build replacement must identify the exact previous ZIP hash")
     binary, standalone = read_transport(transport, commit)
@@ -362,13 +365,13 @@ def prepare(ipa_path, transport, sidestore_path, commit, output, ci_run, *, repl
     installer_build = {"version": CORE_VERSION, "sha256": sha(binary), "bytes": len(binary),
                        "source_commit": core_commit, "source_repository": "fwx997/SideInstaller"}
     if github_run:
-        installer_build.update(actions_run=ci_run, repository="fwx997/SideStore")
+        installer_build.update(actions_run=ci_run, repository=actions_repository or "fwx997/SideStore")
     else:
         installer_build.update(codemagic_build=ci_run, repository="fwx997/LiveContainer-CI")
     if bootstrap_run is not None:
         if not github_run or type(bootstrap_run) is not int or bootstrap_run <= 0:
             raise ValueError("A bootstrap-only update requires its tested GitHub run")
-        installer_build.update(actions_run=bootstrap_run, repository="fwx997/SideInstaller",
+        installer_build.update(actions_run=bootstrap_run, repository=actions_repository or "fwx997/SideInstaller",
                                application_actions_run=ci_run)
     output.mkdir(parents=True, exist_ok=True)
     source_ipa = output / "SideInstaller-source.ipa"

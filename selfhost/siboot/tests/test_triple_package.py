@@ -78,12 +78,46 @@ class TripleDeliveryTests(unittest.TestCase):
             archive.writestr(prefix + "SHA256SUMS", package_triple.sha(self.binary) + "  CertificateReuseBuild/siboot-aarch64\n")
             archive.writestr(prefix + "bootstrap-Cargo.lock", lock)
 
-    def prepare(self, commit=None, **kwargs):
+    def prepare(self, commit=None, ci_run=45179666979, **kwargs):
         self.sequence += 1
         output = self.root / f"delivery-{self.sequence}"
         manifest = package_triple.prepare(self.combined, self.transport, self.fixture.sidestore,
-                                         commit or self.commit, output, ci_run=45179666979, **kwargs)
+                                         commit or self.commit, output, ci_run=ci_run, **kwargs)
         return output, manifest
+
+    def assert_installer_record(self, output, manifest):
+        outer = json.loads((output / "manifest.json").read_bytes())
+        with zipfile.ZipFile(output / manifest["package"]["name"]) as archive:
+            inner = json.loads(archive.read("siboot-local/manifest.json"))
+        self.assertEqual(outer["installer_build"], manifest["installer_build"])
+        self.assertEqual(inner["installer_build"], manifest["installer_build"])
+
+    def test_combined_actions_repository_is_recorded_in_both_manifests(self):
+        output, manifest = self.prepare(actions_repository="fwx997/LiveContainer-CI")
+        self.assert_installer_record(output, manifest)
+        installer = manifest["installer_build"]
+        self.assertEqual(installer["repository"], "fwx997/LiveContainer-CI")
+        self.assertEqual(installer["actions_run"], manifest["build_run"])
+        self.assertNotIn("application_actions_run", installer)
+        self.assertEqual(installer["source_repository"], "fwx997/SideInstaller")
+
+    def test_combined_actions_host_reuse_preserves_original_bootstrap_run(self):
+        output, manifest = self.prepare(actions_repository="fwx997/LiveContainer-CI", bootstrap_run=123)
+        self.assert_installer_record(output, manifest)
+        installer = manifest["installer_build"]
+        self.assertEqual(installer["repository"], "fwx997/LiveContainer-CI")
+        self.assertEqual(installer["actions_run"], 123)
+        self.assertEqual(installer["application_actions_run"], manifest["build_run"])
+        self.assertEqual(installer["source_commit"], self.commit)
+        self.assertEqual((output / "siboot-aarch64").read_bytes(), self.binary)
+
+    def test_actions_repository_rejects_other_repositories(self):
+        with self.assertRaisesRegex(ValueError, "Actions repository"):
+            self.prepare(actions_repository="fwx997/SideStore")
+
+    def test_actions_repository_rejects_codemagic_run(self):
+        with self.assertRaisesRegex(ValueError, "Actions repository"):
+            self.prepare(actions_repository="fwx997/LiveContainer-CI", ci_run="a" * 24)
 
     def test_prepare_builds_one_install_package_with_matching_source_and_hashes(self):
         output, manifest = self.prepare()
@@ -91,6 +125,7 @@ class TripleDeliveryTests(unittest.TestCase):
         self.assertEqual(result["build"], self.fixture.host_info["CFBundleVersion"])
         self.assertEqual(result["bootstrap"], package_triple.CORE_VERSION)
         self.assertEqual(manifest["source_commit"], self.commit)
+        self.assertEqual(manifest["installer_build"]["repository"], "fwx997/SideStore")
         self.assertFalse(manifest["ios_install_tested"])
 
         source = json.loads((output / "source.json").read_text(encoding="utf-8"))["apps"][0]
@@ -155,6 +190,7 @@ class TripleDeliveryTests(unittest.TestCase):
         path, result = self.prepare(bootstrap_run=123, external_bootstrap=external)
         self.assertEqual(result["source_commit"], self.commit)
         self.assertEqual(result["installer_build"]["source_commit"], external["source_commit"])
+        self.assertEqual(result["installer_build"]["repository"], "fwx997/SideInstaller")
         self.assertEqual(result["installer_build"]["actions_run"], 123)
         self.assertEqual(result["installer_build"]["application_actions_run"], result["build_run"])
         self.assertEqual((path / "siboot-aarch64").read_bytes(), data)
